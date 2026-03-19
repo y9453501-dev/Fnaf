@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, orientation=landscape">
+    <title>Street Adventure Mobile</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: sans-serif; user-select: none; }
+        canvas { display: block; }
+
+        /* Left Joystick Zone */
+        #joystick-zone {
+            position: absolute; bottom: 50px; left: 50px;
+            width: 150px; height: 150px; z-index: 100;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* Right Action Buttons Zone */
+        #action-buttons {
+            position: absolute; bottom: 50px; right: 50px;
+            display: flex; gap: 20px; z-index: 100;
+        }
+
+        .action-btn {
+            width: 85px; height: 85px;
+            border-radius: 50%;
+            border: 4px solid rgba(255,255,255,0.6);
+            background: rgba(255,255,255,0.1);
+            color: white; font-weight: bold; font-size: 16px;
+            display: flex; align-items: center; justify-content: center;
+            backdrop-filter: blur(5px);
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .action-btn:active {
+            background: rgba(255,255,255,0.4);
+            transform: scale(0.9);
+        }
+
+        /* Loading screen */
+        #loading-screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: #000; color: white;
+            display: flex; align-items: center; justify-content: center;
+            z-index: 200; font-size: 20px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loading-screen">Loading Game...</div>
+    <div id="joystick-zone"></div>
+    <div id="action-buttons">
+        <div class="action-btn" id="btn-punch">PUNCH</div>
+        <div class="action-btn" id="btn-kick">KICK</div>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/nipplejs/0.10.1/nipplejs.min.js"></script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+        let scene, camera, renderer, clock, mixer;
+        let player, mapModel;
+        let walkAction, punchAction, kickAction;
+        let joystickInput = { x: 0, y: 0 };
+        let isAttacking = false;
+
+        init();
+        animate();
+
+        function init() {
+            clock = new THREE.Clock();
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87CEEB);
+
+            camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 8, 12);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            document.body.appendChild(renderer.domElement);
+
+            const ambientLight = new THREE.AmbientLight(0xffffff, 1.5);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+            dirLight.position.set(10, 20, 10);
+            dirLight.castShadow = true;
+            scene.add(dirLight);
+
+            const loader = new GLTFLoader();
+
+            // 1. Load Map
+            loader.load('map.glb', (gltf) => {
+                mapModel = gltf.scene;
+                scene.add(mapModel);
+                document.getElementById('loading-screen').style.display = 'none';
+            });
+
+            // 2. Load Player (C.glb)
+            loader.load('C.glb', (gltf) => {
+                player = gltf.scene;
+                player.traverse(n => { if (n.isMesh) n.castShadow = true; });
+                scene.add(player);
+                
+                if (gltf.animations.length > 0) {
+                    mixer = new THREE.AnimationMixer(player);
+                    // Adjust indices [0, 1, 2] based on your specific GLB file
+                    walkAction = mixer.clipAction(gltf.animations[0]); 
+                    punchAction = mixer.clipAction(gltf.animations[1]); 
+                    kickAction = mixer.clipAction(gltf.animations[2]); 
+
+                    if(punchAction) punchAction.setLoop(THREE.LoopOnce);
+                    if(kickAction) kickAction.setLoop(THREE.LoopOnce);
+                }
+            });
+
+            // 3. Setup Joystick
+            const joystick = nipplejs.create({
+                zone: document.getElementById('joystick-zone'),
+                mode: 'static', position: { left: '75px', bottom: '75px' },
+                color: 'white', size: 120
+            });
+
+            joystick.on('move', (evt, data) => joystickInput = { x: data.vector.x, y: data.vector.y });
+            joystick.on('end', () => joystickInput = { x: 0, y: 0 });
+
+            // 4. Action Button Events
+            document.getElementById('btn-punch').addEventListener('touchstart', (e) => { e.preventDefault(); startAttack('punch'); });
+            document.getElementById('btn-kick').addEventListener('touchstart', (e) => { e.preventDefault(); startAttack('kick'); });
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function startAttack(type) {
+            if (isAttacking || !player) return;
+            isAttacking = true;
+            if (walkAction) walkAction.stop();
+
+            let targetAction = (type === 'punch') ? punchAction : kickAction;
+            
+            if (targetAction) {
+                targetAction.reset().play();
+                // Return to idle/walk after animation ends
+                const onFinished = (e) => {
+                    if (e.action === targetAction) {
+                        isAttacking = false;
+                        mixer.removeEventListener('finished', onFinished);
+                    }
+                };
+                mixer.addEventListener('finished', onFinished);
+            } else {
+                isAttacking = false; // Fallback if animation missing
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+
+            if (player) {
+                const speed = 0.2;
+                // Controls correction for 180 degrees
+                const moveX = -joystickInput.x; 
+                const moveY = -joystickInput.y; 
+
+                const isMoving = Math.abs(moveX) > 0.1 || Math.abs(moveY) > 0.1;
+
+                if (!isAttacking) {
+                    if (isMoving) {
+                        player.position.x += moveX * speed;
+                        player.position.z -= moveY * speed;
+                        player.rotation.y = Math.atan2(moveX, moveY);
+                        if (walkAction && !walkAction.isRunning()) walkAction.play();
+                    } else {
+                        if (walkAction) walkAction.stop();
+                    }
+                }
+
+                // Smooth Camera Follow
+                camera.position.lerp(new THREE.Vector3(player.position.x, player.position.y + 8, player.position.z + 12), 0.1);
+                camera.lookAt(player.position);
+            }
+
+            if (mixer) mixer.update(delta);
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
